@@ -22,9 +22,23 @@ const state = {
 };
 
 let lastResult = null;
+let lastPayload = null;
 let activeMode = 'cut';
 let initialRunDone = false;
 let runSeq = 0;
+
+/* ---------------- ⑤ 抓包时差核对状态 ---------------- */
+const MATCH_MAX_ROWS = 80;
+const matchState = {
+  mode: 'cut',
+  tol: '0.05',
+  rows: [],          // {id, t, len, bad}
+  uid: 1,
+  runSeq: 0,
+  lastReport: null,  // 最近一次 /api/match 响应
+  chosenOffset: null,// 点选区间代表值（ms 数值/字符串），随下一次请求带上
+  autoDemoDelta: null,
+};
 
 /* ---------------- 工具 ---------------- */
 
@@ -259,6 +273,7 @@ function renderDetail(mode) {
     t.classList.toggle('active', on);
     t.setAttribute('aria-selected', on ? 'true' : 'false');
   });
+  syncMatchModeRadio(mode);
   const res = lastResult.results[mode];
   const tMax = sharedTimeMax(lastResult);
   const panel = $('#tab-panel');
@@ -469,18 +484,20 @@ function detailTableHTML(res) {
 
 /* ---------------- 运行与事件绑定 ---------------- */
 
-async function runSimulation({ scroll = true } = {}) {
+async function runSimulation({ scroll = true, autoDemo = false } = {}) {
   const seq = ++runSeq;
   const btn = $('#btn-run');
   const status = $('#run-status');
   btn.disabled = true;
   status.textContent = '正在按离散事件推演两种模式…';
   hideError();
+  const payload = collectPayload();
+  lastPayload = payload;
   try {
     const resp = await fetch('/api/simulate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(collectPayload()),
+      body: JSON.stringify(payload),
     });
     const data = await resp.json().catch(() => null);
     if (seq !== runSeq) return; // 已有更新的一次运行，本次结果作废
@@ -492,6 +509,10 @@ async function runSimulation({ scroll = true } = {}) {
     status.textContent = `完成：${data.results.cut.summary.total} 帧 × 2 模式`;
     if (scroll) {
       $('#results').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    if (autoDemo) {
+      // 首次打开：用内置样例的直通好帧自动造一组抓包并跑一次时差核对
+      fillDemoCapture({ autoRun: true, delta: 25 });
     }
   } catch (err) {
     if (seq !== runSeq) return;
@@ -583,6 +604,547 @@ function wireEvents() {
   $$('input[name="policy"]').forEach((r) => r.addEventListener('change', () => {
     state.policy = r.value;
   }));
+
+  wireMatchEvents();
+}
+
+/* ---------------- ⑤ 抓包时差 / 漏采核对 ---------------- */
+
+const MATCH_MODE_LABELS = { cut: '边收边发（直通）', saf: '收齐再发（存储转发）' };
+
+const MATCH_PLACEHOLDER_HTML = `
+  <div class="match-placeholder">
+    <svg viewBox="0 0 48 48" width="42" height="42" aria-hidden="true">
+      <circle cx="24" cy="24" r="20" fill="#dbeafe" stroke="#93c5fd" stroke-width="2"/>
+      <path d="M14 24h20M24 14v20" stroke="#1d4ed8" stroke-width="2.4" stroke-linecap="round"/>
+    </svg>
+    <p>填好左侧记录与容差后点「运行时差核对」。<br>也可先点「生成示例抓包」，或用两个「自测样例」按钮直接查看<b>分开区间</b>与<b>无解标行</b>效果。</p>
+  </div>`;
+
+function matchRowHTML(r, i) {
+  const flag = r.bad ? '<span class="row-flag" title="第一条无法与前面记录一起配上的行">!</span>' : '';
+  return `
+    <tr data-row="${i}"${r.bad ? ' class="match-row-bad"' : ''}>
+      <td class="col-idx">${i + 1}${flag}</td>
+      <td><input type="text" inputmode="decimal" data-field="t" value="${escapeHtml(r.t)}" placeholder="如 0.24112" aria-label="第 ${i + 1} 条抓包收完时刻 ms"></td>
+      <td><input type="number" min="1" step="1" data-field="len" value="${escapeHtml(r.len)}" aria-label="第 ${i + 1} 条抓包帧长字节"></td>
+      <td class="col-op"><button class="del-btn" data-match-del="${i}" title="删除该记录" aria-label="删除第 ${i + 1} 条抓包记录">✕</button></td>
+    </tr>`;
+}
+
+function renderMatchTable() {
+  const tbody = $('#tbody-match');
+  if (!tbody) return;
+  if (!matchState.rows.length) {
+    tbody.innerHTML = `<tr class="empty-row"><td colspan="4">暂无抓包记录，点击下方「＋ 添加抓包记录」或使用示例按钮</td></tr>`;
+  } else {
+    tbody.innerHTML = matchState.rows.map((r, i) => matchRowHTML(r, i)).join('');
+  }
+  $('#match-count').textContent = `${matchState.rows.length} / ${MATCH_MAX_ROWS} 条`;
+}
+
+function renderMatchPlaceholder() {
+  const box = $('#match-result');
+  if (box) box.innerHTML = MATCH_PLACEHOLDER_HTML;
+}
+
+function showMatchError(msg) {
+  const box = $('#match-error');
+  box.hidden = false;
+  box.textContent = msg;
+}
+function hideMatchError() {
+  const box = $('#match-error');
+  box.hidden = true;
+  box.textContent = '';
+}
+function setMatchStatus(msg) {
+  const el = $('#match-status');
+  if (el) el.textContent = msg || '';
+}
+
+function syncMatchModeRadio(mode) {
+  matchState.mode = mode;
+  const radio = document.querySelector(`input[name="match-mode"][value="${mode}"]`);
+  if (radio && !radio.checked) radio.checked = true;
+}
+
+function applyMatchMode(mode) {
+  syncMatchModeRadio(mode);
+  if (lastResult) renderDetail(mode);
+}
+
+function clearMatchBadMarks() {
+  matchState.rows.forEach((r) => { r.bad = false; });
+  $$('#tbody-match tr.match-row-bad').forEach((tr) => {
+    tr.classList.remove('match-row-bad');
+    const flag = tr.querySelector('.row-flag');
+    if (flag) flag.remove();
+  });
+}
+
+function markMatchBadRow(row) {
+  const idx = Number(row) - 1;
+  if (idx < 0 || idx >= matchState.rows.length) return;
+  matchState.rows[idx].bad = true;
+  const tr = $(`#tbody-match tr[data-row="${idx}"]`);
+  if (!tr) return;
+  tr.classList.add('match-row-bad');
+  const idxTd = tr.querySelector('.col-idx');
+  if (idxTd && !idxTd.querySelector('.row-flag')) {
+    idxTd.insertAdjacentHTML('beforeend', '<span class="row-flag" title="第一条无法与前面记录一起配上的行">!</span>');
+  }
+  tr.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function captureTimeText(v) {
+  return String(parseFloat(Number(v).toFixed(6)));
+}
+
+/* 用当前模式的送达好帧造一组抓包：固定时差 Δ，跳过出口顺序第 4 个好帧（漏采） */
+function fillDemoCapture({ autoRun = false, delta = 25 } = {}) {
+  if (!lastResult) {
+    showMatchError('演练结果尚未就绪，请先在上方运行演练（页面打开时会自动跑内置样例）。');
+    return;
+  }
+  const res = lastResult.results[matchState.mode];
+  if (!res) {
+    showMatchError('当前模式的演练结果不可用，请重新运行演练。');
+    return;
+  }
+  const goods = res.frames
+    .filter((f) => f.status === 'delivered' && f.tx_end_ms !== null && f.tx_end_ms !== undefined)
+    .sort((a, b) => Number(a.tx_end_ms) - Number(b.tx_end_ms));
+  if (!goods.length) {
+    showMatchError(`「${res.mode_label}」没有已送达的好帧，无法生成示例抓包；请换一种转发模式或调整演练批次。`);
+    return;
+  }
+  const skippedOrdinal = 4; // 演示漏采：跳过出口发完顺序第 4 个好帧
+  matchState.rows = goods
+    .filter((_, i) => i !== skippedOrdinal - 1)
+    .map((f) => ({
+      id: ++matchState.uid,
+      t: captureTimeText(Number(f.tx_end_ms) + delta),
+      len: String(f.length),
+      bad: false,
+    }));
+  matchState.tol = '0.05';
+  $('#match-tol').value = '0.05';
+  matchState.selectedComponentIndex = null;
+  hideMatchError();
+  renderMatchTable();
+  if (autoRun) runMatchAnalysis();
+}
+
+/* 自测样例 A：针对内置样例直通好帧，2 条 1500B 记录可落在 4 个分开的时差分量 */
+function fillSplitPreset() {
+  applyMatchMode('cut');
+  matchState.tol = '0.01';
+  $('#match-tol').value = '0.01';
+  matchState.rows = [
+    { id: ++matchState.uid, t: '0.12112', len: '1500', bad: false },
+    { id: ++matchState.uid, t: '0.24112', len: '1500', bad: false },
+  ];
+  matchState.selectedComponentIndex = null;
+  hideMatchError();
+  renderMatchTable();
+  runMatchAnalysis();
+}
+
+/* 自测样例 B：64B 记录只能配出口第 8 帧(A6)，1200B 记录只能配第 6 帧(A4)，顺序强制冲突 */
+function fillBadPreset() {
+  applyMatchMode('cut');
+  matchState.tol = '0.01';
+  $('#match-tol').value = '0.01';
+  matchState.rows = [
+    { id: ++matchState.uid, t: '0.94224', len: '64', bad: false },
+    { id: ++matchState.uid, t: '0.81712', len: '1200', bad: false },
+  ];
+  matchState.selectedComponentIndex = null;
+  hideMatchError();
+  renderMatchTable();
+  runMatchAnalysis();
+}
+
+function collectMatchSubmitRows() {
+  const tol = Number(matchState.tol);
+  if (matchState.tol.trim() === '' || !Number.isFinite(tol) || tol < 0) {
+    showMatchError('时间容差必须是不小于 0 的数字（单位 ms）。');
+    return null;
+  }
+  if (!matchState.rows.length) {
+    showMatchError('请至少填写 1 条抓包记录（收完时刻 + 帧长）。');
+    return null;
+  }
+  if (matchState.rows.length > MATCH_MAX_ROWS) {
+    showMatchError(`抓包记录最多 ${MATCH_MAX_ROWS} 条（当前 ${matchState.rows.length} 条）。`);
+    return null;
+  }
+  const rows = [];
+  for (let i = 0; i < matchState.rows.length; i += 1) {
+    const r = matchState.rows[i];
+    const t = String(r.t ?? '').trim();
+    const len = Number(r.len);
+    if (t === '' || !Number.isFinite(Number(t))) {
+      showMatchError(`第 ${i + 1} 条记录的收完时刻「${r.t}」不是合法数字（单位 ms）。`);
+      return null;
+    }
+    if (!Number.isInteger(len) || len < 1) {
+      showMatchError(`第 ${i + 1} 条记录的帧长「${r.len}」必须是不小于 1 的整数（字节）。`);
+      return null;
+    }
+    rows.push({ t_ms: t, length: len });
+  }
+  return { tol, rows };
+}
+
+async function runMatchAnalysis(offsetMs, componentIndex) {
+  hideMatchError();
+  const submitted = collectMatchSubmitRows();
+  if (!submitted) return;
+  if (!lastPayload) {
+    showMatchError('还没有本次演练输入：请先在上方点「运行演练」（页面打开时已自动载入样例并运行）。');
+    return;
+  }
+  const seq = ++matchState.runSeq;
+  const btn = $('#btn-match-run');
+  btn.disabled = true;
+  setMatchStatus('正在精确枚举全部可行时差区间…');
+  clearMatchBadMarks();
+
+  const body = {
+    mode: matchState.mode,
+    tolerance_ms: matchState.tol.trim(),
+    records: submitted.rows,
+    sim_payload: lastPayload,
+  };
+  if (offsetMs !== undefined && offsetMs !== null) body.offset_ms = offsetMs;
+  if (componentIndex !== undefined && componentIndex !== null) body.component_index = componentIndex;
+
+  try {
+    const resp = await fetch('/api/match', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await resp.json().catch(() => null);
+    if (seq !== matchState.runSeq) return;
+    if (!resp.ok || !data) {
+      showMatchError((data && data.error) || `服务返回异常（HTTP ${resp.status}）`);
+      return;
+    }
+    matchState.lastReport = data;
+    if (componentIndex === undefined && (offsetMs === undefined || offsetMs === null)) {
+      matchState.selectedComponentIndex = data.components.length ? data.components[0].index : null;
+    }
+    renderMatchReport(data);
+    if (!data.feasible && data.first_bad_row) markMatchBadRow(data.first_bad_row);
+    setMatchStatus(
+      data.feasible
+        ? `核对完成：${data.component_count} 个可行分量（区间 ${data.interval_count} / 单点 ${data.point_count}）`
+        : `核对完成：无解，第一条坏行是第 ${data.first_bad_row} 行`,
+    );
+  } catch (err) {
+    if (seq !== matchState.runSeq) return;
+    showMatchError(`无法连接核对服务（${err.message}）。请确认 Flask 已启动（docker compose up --build）。`);
+  } finally {
+    if (seq === matchState.runSeq) {
+      btn.disabled = false;
+      setTimeout(() => {
+        if (seq === matchState.runSeq) setMatchStatus('');
+      }, 6000);
+    }
+  }
+}
+
+/* ---------------- 核对结果渲染 ---------------- */
+
+function matchStaleChip(d) {
+  if (d.mode === matchState.mode) return '';
+  return `<span class="stale-chip">当前模式已切到「${escapeHtml(MATCH_MODE_LABELS[matchState.mode] || matchState.mode)}」，下表仍是「${escapeHtml(d.mode_label)}」的结果，请重新运行</span>`;
+}
+
+function offsetAxisSVG(comps, chosenDeltaMs) {
+  if (!comps || !comps.length) return '';
+  const vals = [];
+  for (const c of comps) {
+    if (c.kind === 'point') vals.push(c.value_ms);
+    else vals.push(c.lo_ms, c.hi_ms);
+  }
+  let lo = Math.min(...vals);
+  let hi = Math.max(...vals);
+  if (!(hi > lo)) { lo -= 1; hi += 1; }
+  const span = hi - lo;
+  const pad = Math.max(span * 0.14, Math.abs(hi) * 1e-4, 0.001);
+  lo -= pad;
+  hi += pad;
+
+  const W = 780;
+  const H = 132;
+  const ML = 52;
+  const MR = 20;
+  const TOP = 30;
+  const BASE_Y = 72;
+  const plotW = W - ML - MR;
+  const X = (v) => ML + ((Number(v) - lo) / (hi - lo)) * plotW;
+
+  let svg = `<svg class="offset-axis" viewBox="0 0 ${W} ${H}" role="img" aria-label="全部可行时差分量数轴" xmlns="http://www.w3.org/2000/svg">`;
+  const ticks = 5;
+  for (let i = 0; i <= ticks; i += 1) {
+    const v = lo + ((hi - lo) * i) / ticks;
+    const x = X(v);
+    svg += `<line class="axis-tick" x1="${x.toFixed(1)}" y1="${BASE_Y - 4}" x2="${x.toFixed(1)}" y2="${BASE_Y + 4}"/>`;
+    svg += `<text class="axis-text" x="${x.toFixed(1)}" y="${BASE_Y + 20}" text-anchor="middle">${escapeHtml(fmtMs(v))}</text>`;
+  }
+  svg += `<line class="axis-base" x1="${ML}" y1="${BASE_Y}" x2="${W - MR}" y2="${BASE_Y}"/>`;
+  if (chosenDeltaMs !== null && chosenDeltaMs !== undefined) {
+    const xc = X(chosenDeltaMs);
+    svg += `<line class="chosen-marker" x1="${xc.toFixed(1)}" y1="${TOP - 8}" x2="${xc.toFixed(1)}" y2="${BASE_Y + 12}"/>`;
+    svg += `<text class="chosen-text" x="${xc.toFixed(1)}" y="${TOP - 12}">Δ*</text>`;
+  }
+  for (const c of comps) {
+    const sel = matchState.selectedComponentIndex === c.index ? ' selected' : '';
+    if (c.kind === 'point') {
+      const x = X(c.value_ms);
+      svg += `<circle class="comp-point${sel}" cx="${x.toFixed(1)}" cy="${BASE_Y}" r="7" data-comp-index="${c.index}" role="button" tabindex="0" aria-label="单点时差 ${escapeHtml(c.value_text)} ms，点击查看配对"/>`;
+      svg += `<text class="comp-label" x="${x.toFixed(1)}" y="${BASE_Y - 14}">${c.index}</text>`;
+    } else {
+      const x1 = X(c.lo_ms);
+      const x2 = X(c.hi_ms);
+      const mid = (x1 + x2) / 2;
+      svg += `<line x1="${x1.toFixed(1)}" y1="${BASE_Y}" x2="${x2.toFixed(1)}" y2="${BASE_Y}" stroke="transparent" stroke-width="20" data-comp-index="${c.index}"/>`;
+      svg += `<line class="comp-seg${sel}" x1="${x1.toFixed(1)}" y1="${BASE_Y}" x2="${x2.toFixed(1)}" y2="${BASE_Y}" data-comp-index="${c.index}"/>`;
+      svg += `<text class="comp-label" x="${mid.toFixed(1)}" y="${BASE_Y - 14}">${escapeHtml(`区间 ${c.index}`)}</text>`;
+    }
+  }
+  svg += `<text class="axis-text" x="${W - MR}" y="${H - 6}" text-anchor="end" style="font-weight:700">时差 Δ (ms)，端点含等号</text>`;
+  svg += `</svg>`;
+  return `<div class="offset-axis-wrap">${svg}</div>`;
+}
+
+function offsetChipsHTML(comps) {
+  return `<div class="offset-chip-list">${comps.map((c) => {
+    const sel = matchState.selectedComponentIndex === c.index ? ' selected' : '';
+    const range = c.kind === 'point'
+      ? `Δ = ${escapeHtml(c.value_text)} ms（单点）`
+      : `[ ${escapeHtml(c.lo_text)} , ${escapeHtml(c.hi_text)} ] ms`;
+    const kindLabel = c.kind === 'point' ? `单点 ${c.index}` : `区间 ${c.index}`;
+    const note = c.kind === 'point' ? '退化分量' : '闭区间·含端点';
+    return `
+      <button type="button" class="offset-chip kind-${c.kind}${sel}" data-comp-index="${c.index}">
+        <span class="chip-kind">${kindLabel}</span>
+        <span class="chip-range">${range}</span>
+        <span class="chip-note">${note} · 点击看此分量配对</span>
+      </button>`;
+  }).join('')}</div>`;
+}
+
+function staticPrefixChipsHTML(comps) {
+  return `<div class="offset-chip-list">${comps.map((c) => {
+    const range = c.kind === 'point'
+      ? `Δ = ${escapeHtml(c.value_text)} ms（单点）`
+      : `[ ${escapeHtml(c.lo_text)} , ${escapeHtml(c.hi_text)} ] ms`;
+    const kindLabel = c.kind === 'point' ? `单点 ${c.index}` : `区间 ${c.index}`;
+    return `
+      <div class="offset-chip kind-${c.kind}" style="cursor:default">
+        <span class="chip-kind">${kindLabel}</span>
+        <span class="chip-range">${range}</span>
+        <span class="chip-note">前 ${matchState.lastReport ? matchState.lastReport.prefix_row_count : ''} 行可行分量</span>
+      </div>`;
+  }).join('')}</div>`;
+}
+
+function pairingTableHTML(d) {
+  const body = d.pairing.map((p) => `
+    <tr>
+      <td class="num">${p.record_row}</td>
+      <td class="num">${escapeHtml(p.record_t_text)}</td>
+      <td class="num">${p.record_length}</td>
+      <td class="arrow">→</td>
+      <td class="num">${p.frame_ordinal}</td>
+      <td class="fid">${escapeHtml(p.fid)}</td>
+      <td class="num">${p.frame_length}</td>
+      <td class="num">${escapeHtml(p.tx_end_text)}</td>
+      <td class="num">${escapeHtml(p.residual_text)}</td>
+      <td class="num"><span class="resid-ok">✓ ${fmtMs(p.abs_residual_ms)}</span></td>
+    </tr>`).join('');
+  return `
+  <div class="table-wrap">
+    <table class="match-pair-table frame-table">
+      <thead><tr>
+        <th style="text-align:right">抓包行</th>
+        <th style="text-align:right">收完时刻<br>(ms)</th>
+        <th style="text-align:right">记录帧长</th>
+        <th></th>
+        <th style="text-align:right">出口序号</th>
+        <th>帧号</th>
+        <th style="text-align:right">出口帧长</th>
+        <th style="text-align:right">出口发完<br>(ms)</th>
+        <th style="text-align:right">校正差*<br>(ms)</th>
+        <th style="text-align:right">|差|≤ε</th>
+      </tr></thead>
+      <tbody>${body}</tbody>
+    </table>
+  </div>
+  <p class="hint" style="margin:8px 2px 0">* 校正差 = 收完时刻 − Δ − 出口发完时刻；本次 Δ = ${escapeHtml(d.chosen_delta_text)} ms，容差 ε = ${escapeHtml(d.tolerance_text)} ms。出口序号是该模式送达好帧按发完顺序的编号。</p>`;
+}
+
+function skippedHTML(d) {
+  if (!d.skipped_frames.length) {
+    return '<p class="hint" style="margin:0">全部候选好帧都被配对使用，没有需要解释的漏采帧。</p>';
+  }
+  return `<div class="skip-chips">${d.skipped_frames.map((s) => `
+    <span class="skip-chip" title="该出口好帧未被任何抓包记录配对，可解释为接收端漏采">
+      <span class="skip-tag">漏采?</span>#${s.ordinal} <b>${escapeHtml(s.fid)}</b>
+      · ${s.length}B · 发完 ${escapeHtml(s.tx_end_text)}ms
+    </span>`).join('')}</div>`;
+}
+
+function candidatesDetailsHTML(d) {
+  const rows = d.candidates.map((c) => `
+    <tr>
+      <td class="num">${c.ordinal}</td>
+      <td class="fid">${escapeHtml(c.fid)}</td>
+      <td class="num">${c.length}</td>
+      <td class="num">${escapeHtml(c.tx_end_text)}</td>
+      <td>${c.paired
+        ? '<span class="paired-mark">✓ 已配对</span>'
+        : '<span class="unpaired-mark">— 未配对（漏采）</span>'}</td>
+    </tr>`).join('');
+  return `
+  <details class="match-details">
+    <summary>查看该模式全部 ${d.candidate_count} 个已送达好帧（出口发完顺序）</summary>
+    <div class="table-wrap">
+      <table class="match-pair-table frame-table">
+        <thead><tr><th style="text-align:right">出口序号</th><th>帧号</th><th style="text-align:right">帧长(字节)</th><th style="text-align:right">发完时刻(ms)</th><th>配对情况</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+  </details>`;
+}
+
+function renderMatchReport(d) {
+  const box = $('#match-result');
+  if (!box) return;
+  const stale = matchStaleChip(d);
+
+  if (!d.feasible) {
+    let prefixBlock = '';
+    if (d.prefix_components && d.prefix_components.length) {
+      prefixBlock = `
+        <div class="match-section-title">前面 ${d.prefix_row_count} 行仍可共用时差的分量<span class="count-pill">区间 ${d.prefix_interval_count} · 单点 ${d.prefix_point_count}</span></div>
+        ${offsetAxisSVG(d.prefix_components, null)}
+        ${staticPrefixChipsHTML(d.prefix_components)}`;
+    }
+    box.innerHTML = `
+      <div class="match-summary bad">
+        <h4>✗ 无解：第 ${d.first_bad_row} 条记录无法与前面 ${d.prefix_row_count} 条一起配上 ${stale}</h4>
+        <p>${escapeHtml(d.first_bad_reason)}</p>
+        <p>左侧记录表中第 <b>${d.first_bad_row}</b> 行已标红。可核对该行收完时刻/帧长、适当放大容差，或改选另一种转发模式后重新运行。</p>
+      </div>
+      ${prefixBlock}
+      <div class="match-section-title">本次候选与记录规模</div>
+      <p class="hint" style="margin:0">记录 ${d.record_count} 条；所选模式「${escapeHtml(d.mode_label)}」送达好帧 ${d.candidate_count} 个；容差 ε = ${escapeHtml(d.tolerance_text)} ms。</p>
+      ${candidatesDetailsHTML(d)}`;
+    return;
+  }
+
+  box.innerHTML = `
+    <div class="match-summary ok">
+      <h4>✓ 存在可行时差 ${stale}
+        <span class="count-pill">分开区间 ${d.interval_count}</span>
+        <span class="count-pill">单点 ${d.point_count}</span>
+      </h4>
+      <p>全部 <b>${d.record_count}</b> 条记录均已按抓包顺序与同帧长出口好帧严格递增配对；本次配对使用 <b>${d.paired_frame_ordinals.length}</b> 个出口帧，未配对 <b>${d.skipped_count}</b> 个（可解释为漏采）。</p>
+      <p>给出一个可行时差：<span class="big-delta">Δ = ${escapeHtml(d.chosen_delta_text)} ms</span>，对应逐条帧号见下方配对表。</p>
+    </div>
+
+    <div class="match-section-title">全部可行时差分量<span class="count-pill">共 ${d.component_count} 个 · 闭区间含端点</span></div>
+    ${offsetAxisSVG(d.components, d.chosen_delta_ms)}
+    ${offsetChipsHTML(d.components)}
+
+    <div class="match-section-title">推荐时差 Δ = ${escapeHtml(d.chosen_delta_text)} ms 的逐条配对</div>
+    ${pairingTableHTML(d)}
+
+    <div class="match-section-title">未配对的出口好帧（漏采解释）<span class="count-pill">${d.skipped_count}</span></div>
+    ${skippedHTML(d)}
+    ${candidatesDetailsHTML(d)}`;
+}
+
+function wireMatchEvents() {
+  renderMatchTable();
+  renderMatchPlaceholder();
+
+  $('#btn-match-run').addEventListener('click', () => runMatchAnalysis());
+  $('#btn-match-add').addEventListener('click', () => {
+    if (matchState.rows.length >= MATCH_MAX_ROWS) {
+      setMatchStatus(`抓包记录最多 ${MATCH_MAX_ROWS} 条`);
+      return;
+    }
+    matchState.rows.push({ id: ++matchState.uid, t: '', len: '1500', bad: false });
+    renderMatchTable();
+    const input = $(`#tbody-match tr:last-child input[data-field="t"]`);
+    if (input) input.focus();
+  });
+  $('#btn-match-clear').addEventListener('click', () => {
+    matchState.rows = [];
+    matchState.lastReport = null;
+    matchState.selectedComponentIndex = null;
+    hideMatchError();
+    setMatchStatus('');
+    renderMatchTable();
+    renderMatchPlaceholder();
+  });
+  $('#btn-match-demo').addEventListener('click', () => fillDemoCapture({ autoRun: true, delta: 25 }));
+  $('#btn-match-preset-split').addEventListener('click', fillSplitPreset);
+  $('#btn-match-preset-bad').addEventListener('click', fillBadPreset);
+
+  $('#match-tol').addEventListener('input', (e) => { matchState.tol = e.target.value; });
+
+  $$('input[name="match-mode"]').forEach((radio) => {
+    radio.addEventListener('change', () => {
+      matchState.mode = radio.value;
+      renderDetail(radio.value); // 与上方明细 Tab 双向联动
+      if (matchState.lastReport) renderMatchReport(matchState.lastReport);
+    });
+  });
+
+  const tbody = $('#tbody-match');
+  const syncRow = (e) => {
+    const tr = e.target.closest('tr');
+    if (!tr) return;
+    const idx = Number(tr.dataset.row);
+    const field = e.target.dataset.field;
+    const row = matchState.rows[idx];
+    if (!row || !field) return;
+    row[field] = e.target.value;
+    if (row.bad) {
+      row.bad = false;
+      tr.classList.remove('match-row-bad');
+      const flag = tr.querySelector('.row-flag');
+      if (flag) flag.remove();
+    }
+  };
+  tbody.addEventListener('input', syncRow);
+  tbody.addEventListener('change', syncRow);
+  tbody.addEventListener('click', (e) => {
+    const del = e.target.closest('[data-match-del]');
+    if (!del) return;
+    const idx = Number(del.dataset.matchDel);
+    matchState.rows.splice(idx, 1);
+    renderMatchTable();
+  });
+
+  // 点数轴/分量卡片 → 按该分量的精确代表时差重新取逐条配对
+  $('#match-result').addEventListener('click', (e) => {
+    const el = e.target.closest('[data-comp-index]');
+    if (!el || !matchState.lastReport) return;
+    const idx = Number(el.dataset.compIndex);
+    const comp = matchState.lastReport.components.find((c) => c.index === idx);
+    if (!comp) return;
+    matchState.selectedComponentIndex = idx;
+    runMatchAnalysis(undefined, idx);
+  });
 }
 
 async function init() {
@@ -597,8 +1159,8 @@ async function init() {
   } catch (_) {
     /* 离线/直开场景：保留空表，用户可手动添加 */
   }
-  // 打开页面即按样例跑一遍，结果直接可见
-  await runSimulation({ scroll: !initialRunDone });
+  // 打开页面即按样例跑一遍，结果直接可见；并自动演示一次时差核对
+  await runSimulation({ scroll: !initialRunDone, autoDemo: true });
   initialRunDone = true;
 }
 

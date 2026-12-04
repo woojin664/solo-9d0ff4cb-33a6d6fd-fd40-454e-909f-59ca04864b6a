@@ -155,6 +155,83 @@
       </div>
       <div id="tab-panel"></div>
     </section>
+
+    <!-- ⑤ 抓包时差与漏采核对 -->
+    <section class="card match-card" id="match-card">
+      <div class="card-head">
+        <h2><span class="step-no">5</span>抓包时差与漏采核对</h2>
+        <span class="hint">接收端抓包与演练发完时刻对不上时，用一个固定时差 Δ + 漏采跳过解释出入</span>
+      </div>
+
+      <div class="match-rule-box">
+        <p><b>配对口径：</b>先选本次演练的一种转发模式，只取该模式<b>已送达的好帧</b>，按<b>出口发完顺序</b>编号；抓包记录按<b>抓到的顺序</b>逐条填写（最多 80 条，每条写收完时刻与帧长，单位 ms）。记录与候选帧必须<b>帧长相同</b>且下标严格递增，可跳过没抓到的出口帧，每个出口帧最多配一次，每条记录都要配上。</p>
+        <p class="match-formula">固定时差约定：<code>|(t<sub>收完</sub> − Δ) − t<sub>发完</sub>| ≤ ε</code>（Δ 为抓包时钟相对演练时钟的时差，ε 为时间容差，均为 ms；可行区间按闭区间列出，端点含等号）。</p>
+      </div>
+
+      <div class="match-controls">
+        <fieldset class="field match-mode-field">
+          <legend>选用的转发模式</legend>
+          <div class="seg" id="match-mode-seg">
+            <label class="seg-opt">
+              <input type="radio" name="match-mode" value="cut" checked>
+              <span><b>边收边发（直通）</b><small>与上方明细当前 Tab 联动</small></span>
+            </label>
+            <label class="seg-opt">
+              <input type="radio" name="match-mode" value="saf">
+              <span><b>收齐再发（存储转发）</b><small>只取该模式送达好帧</small></span>
+            </label>
+          </div>
+        </fieldset>
+        <label class="field match-tol-field">
+          <span>时间容差 ε（ms）</span>
+          <div class="input-suffix">
+            <input id="match-tol" type="number" min="0" step="any" value="0.05" inputmode="decimal" aria-label="时间容差毫秒">
+            <em>ms</em>
+          </div>
+        </label>
+        <div class="match-buttons">
+          <button id="btn-match-run" class="btn primary" type="button">
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 1.5v13l11-6.5z" fill="currentColor"/></svg>
+            运行时差核对
+          </button>
+          <button id="btn-match-demo" class="btn" type="button" title="用当前模式的送达好帧造一组含固定时差与漏采的抓包">生成示例抓包（时差+漏采）</button>
+          <button id="btn-match-preset-split" class="btn" type="button" title="用内置样例直通好帧构造两条记录，可得到多个分开的可行时差区间">自测样例：多个分开区间</button>
+          <button id="btn-match-preset-bad" class="btn" type="button" title="帧长顺序强制冲突，演示无解时标出第一条无法与前面记录共配的行">自测样例：无解标行</button>
+          <button id="btn-match-clear" class="btn ghost" type="button">清空记录</button>
+          <span id="match-status" class="run-status" role="status" aria-live="polite"></span>
+        </div>
+      </div>
+      <div id="match-error" class="error-box" hidden></div>
+
+      <div class="match-grid">
+        <div class="match-records-panel">
+          <div class="match-panel-head">
+            <h3>抓包记录（按抓到顺序）</h3>
+            <span class="port-count" id="match-count">0 / 80 条</span>
+          </div>
+          <div class="table-wrap match-table-wrap">
+            <table class="frame-table match-table">
+              <thead>
+                <tr><th class="col-idx">#</th><th>收完时刻 (ms)</th><th>帧长 (字节)</th><th class="col-op"></th></tr>
+              </thead>
+              <tbody id="tbody-match"></tbody>
+            </table>
+          </div>
+          <button class="btn add-btn" id="btn-match-add" type="button">＋ 添加抓包记录</button>
+          <p class="hint" style="margin:8px 2px 0">时间可填小数（如 0.24112、12.5）；帧长为不小于 1 的整数，需与演练帧一致才能配对。</p>
+        </div>
+
+        <div class="match-result-panel" id="match-result" aria-live="polite">
+          <div class="match-placeholder">
+            <svg viewBox="0 0 48 48" width="42" height="42" aria-hidden="true">
+              <circle cx="24" cy="24" r="20" fill="#dbeafe" stroke="#93c5fd" stroke-width="2"/>
+              <path d="M14 24h20M24 14v20" stroke="#1d4ed8" stroke-width="2.4" stroke-linecap="round"/>
+            </svg>
+            <p>填好左侧记录与容差后点「运行时差核对」。<br>也可先点「生成示例抓包」，或用两个「自测样例」按钮直接查看<b>分开区间</b>与<b>无解标行</b>效果。</p>
+          </div>
+        </div>
+      </div>
+    </section>
   </section>
 
   <!-- 模型说明 -->
@@ -172,6 +249,7 @@
           <li><b>CRC 与坏帧：</b>CRC 要整帧收齐才知道。坏帧未开传即在收齐时刻丢弃；已开传则继续占满出口发送时长，发完后由接收端丢弃。</li>
           <li><b>槽位：</b>每帧从首字节到达起占 1 个共享槽，丢弃或出口发完才释放；同一时刻释放的槽，同刻到达的新帧可立即使用。</li>
           <li><b>满槽：</b>可丢新帧（尾丢弃），也可抢占一帧未开传的最旧旧帧；若在槽帧全部已开传，则抢占策略下仍只能丢新帧。</li>
+          <li><b>抓包时差核对（第 5 步）：</b>只取所选模式「好帧送达」帧，按出口发完顺序与同帧长抓包记录做严格递增配对（可跳过漏采帧、每帧至多一次）；所有记录共用一个固定时差 Δ，满足 |(收完时刻 − Δ) − 发完时刻| ≤ 容差。引擎用精确分数扫描全部关键端点，列出并集的全部闭区间分量（端点含等号，退化为点的单列），无解时二分定位第一条无法与前面记录共配的行。</li>
         </ul>
       </div>
     </details>

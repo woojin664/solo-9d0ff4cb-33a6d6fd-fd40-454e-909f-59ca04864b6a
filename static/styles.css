@@ -484,4 +484,242 @@ tr.row-full_new, tr.row-evicted { background: #fafafa; }
   .card { padding: 16px; }
   .card-head-tabs { flex-direction: column; align-items: stretch; }
   .tabs { align-self: flex-start; overflow-x: auto; max-width: 100%; }
+  .match-grid { grid-template-columns: 1fr !important; }
+  .match-controls { flex-direction: column; align-items: stretch; }
+  .match-tol-field { max-width: 260px; }
+  .match-buttons .btn { flex: 1 1 auto; }
 }
+
+/* ---------------- ⑤ 抓包时差核对 ---------------- */
+.match-rule-box {
+  border: 1px solid #bfdbfe;
+  background: linear-gradient(180deg, #f0f6ff, #f8fbff);
+  border-radius: 12px;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.match-rule-box p { margin: 0 0 6px; }
+.match-rule-box p:last-child { margin-bottom: 0; }
+.match-rule-box code {
+  background: #e0ecff;
+  border: 1px solid #bfdbfe;
+  border-radius: 5px;
+  padding: 1px 6px;
+  font-size: 12.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--primary-dark);
+  white-space: nowrap;
+}
+.match-controls {
+  display: flex;
+  gap: 16px;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.match-mode-field { flex: 1 1 420px; min-width: 280px; }
+.match-mode-field .seg-opt { flex-basis: 220px; padding: 8px 12px; }
+.match-mode-field .seg-opt small { display: block; margin-top: 2px; }
+.match-tol-field { flex: 0 0 170px; }
+.match-buttons {
+  display: flex;
+  gap: 9px;
+  flex-wrap: wrap;
+  align-items: center;
+  flex: 1 1 100%;
+}
+.match-buttons .run-status { flex-basis: 100%; min-height: 18px; }
+
+.match-grid {
+  display: grid;
+  grid-template-columns: minmax(360px, 440px) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+.match-records-panel, .match-result-panel {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fcfdff;
+  padding: 14px;
+  min-width: 0;
+}
+.match-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.match-panel-head h3 { margin: 0; font-size: 14.5px; }
+.match-panel-head .port-count { margin-left: auto; }
+.match-table-wrap { max-height: 420px; overflow-y: auto; }
+.match-table input[type="text"], .match-table input[type="number"] { min-width: 110px; }
+.match-table tbody tr.match-row-bad { background: var(--bad-bg); box-shadow: inset 3px 0 0 var(--bad); }
+.match-table tbody tr.match-row-bad td { font-weight: 600; }
+.row-flag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px; height: 16px;
+  margin-left: 4px;
+  border-radius: 50%;
+  background: var(--bad);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 800;
+  vertical-align: -2px;
+}
+.match-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 34px 18px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.match-placeholder p { margin: 0; max-width: 460px; }
+
+/* 结果摘要 */
+.match-summary {
+  border-radius: 12px;
+  padding: 13px 16px;
+  margin-bottom: 14px;
+  font-size: 13.5px;
+}
+.match-summary.ok {
+  background: var(--good-bg);
+  border: 1px solid #86efac;
+  color: #14532d;
+}
+.match-summary.bad {
+  background: var(--bad-bg);
+  border: 1px solid #fca5a5;
+  color: #7f1d1d;
+}
+.match-summary h4 { margin: 0 0 6px; font-size: 14.5px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.match-summary p { margin: 4px 0 0; }
+.match-summary .big-delta {
+  font-size: 20px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.stale-chip {
+  display: inline-block;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  border: 1px solid #fcd34d;
+}
+
+.match-section-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--ink-2);
+  margin: 16px 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.match-section-title:first-child { margin-top: 0; }
+.match-section-title .count-pill {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--primary-dark);
+  background: var(--primary-soft);
+  border-radius: 999px;
+  padding: 1px 9px;
+}
+
+/* 时差数轴 */
+.offset-axis-wrap { border: 1px solid var(--line); border-radius: 10px; background: #fff; padding: 10px 8px 4px; margin-bottom: 10px; overflow-x: auto; }
+svg.offset-axis { display: block; min-width: 520px; width: 100%; height: auto; }
+.offset-axis .axis-base { stroke: var(--line-strong); stroke-width: 1.5; }
+.offset-axis .axis-tick { stroke: var(--line-strong); stroke-width: 1; }
+.offset-axis .axis-text { fill: var(--muted); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.offset-axis .comp-seg { stroke: #2563eb; stroke-width: 9; stroke-linecap: round; opacity: .85; cursor: pointer; transition: opacity .15s, stroke-width .15s; }
+.offset-axis .comp-seg:hover { opacity: 1; stroke-width: 12; }
+.offset-axis .comp-seg.selected { stroke: #1e3a8a; stroke-width: 12; }
+.offset-axis .comp-point { fill: #7c3aed; stroke: #fff; stroke-width: 2; cursor: pointer; transition: r .15s; }
+.offset-axis .comp-point.selected { fill: #4c1d95; }
+.offset-axis .comp-label { fill: var(--ink-2); font-size: 10.5px; font-weight: 700; text-anchor: middle; }
+.offset-axis .chosen-marker { stroke: #dc2626; stroke-width: 1.6; stroke-dasharray: 4 3; }
+.offset-axis .chosen-text { fill: #dc2626; font-size: 10px; font-weight: 800; text-anchor: middle; }
+
+.offset-chip-list { display: flex; flex-direction: column; gap: 7px; }
+.offset-chip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--line-strong);
+  background: #fff;
+  border-radius: 10px;
+  padding: 8px 12px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--ink-2);
+  transition: border-color .15s, background .15s, box-shadow .15s;
+  font-variant-numeric: tabular-nums;
+}
+.offset-chip:hover { border-color: var(--primary); background: #f8faff; }
+.offset-chip.selected { border-color: var(--primary); background: var(--primary-soft); box-shadow: inset 0 0 0 1px var(--primary); }
+.offset-chip .chip-kind {
+  flex: none;
+  font-size: 11.5px;
+  font-weight: 800;
+  border-radius: 999px;
+  padding: 2px 9px;
+  color: #fff;
+  background: #2563eb;
+}
+.offset-chip.kind-point .chip-kind { background: #7c3aed; }
+.offset-chip .chip-range { font-weight: 700; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.8px; }
+.offset-chip .chip-note { margin-left: auto; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+
+/* 配对表 */
+.match-pair-table { min-width: 720px; }
+.match-pair-table th { background: #f1f5f9; color: var(--muted); font-weight: 600; font-size: 12px; padding: 8px 9px; }
+.match-pair-table td { padding: 7px 9px; border-bottom: 1px solid var(--line); font-size: 12.8px; white-space: nowrap; }
+.match-pair-table tbody tr:hover { background: #f8faff; }
+.match-pair-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.match-pair-table .arrow { color: var(--primary); font-weight: 800; text-align: center; }
+.resid-ok { color: var(--good); font-weight: 700; }
+.match-pair-table tr.row-selected { background: #eff6ff; }
+
+.skip-chips { display: flex; flex-wrap: wrap; gap: 7px; }
+.skip-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px dashed var(--line-strong);
+  background: #f8fafc;
+  border-radius: 999px;
+  padding: 3px 11px;
+  font-size: 12.3px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.skip-chip b { color: var(--drop); }
+.skip-chip .skip-tag { color: var(--warn); font-weight: 700; }
+
+.match-details { margin-top: 12px; }
+.match-details summary { cursor: pointer; font-size: 13px; font-weight: 700; color: var(--ink-2); padding: 4px 0; }
+.match-details .table-wrap { margin-top: 8px; max-height: 320px; }
+.match-details table { font-size: 12.5px; }
+.match-details .paired-mark { color: var(--good); font-weight: 800; }
+.match-details .unpaired-mark { color: var(--warn); font-weight: 800; }
+
+.match-bad-rows-note {
+  margin-top: 10px;
+  font-size: 12.8px;
+  color: #7f1d1d;
+}
+.match-loading { color: var(--primary-dark); font-weight: 600; }
